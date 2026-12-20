@@ -418,5 +418,19 @@ class TraceabilityTest(unittest.TestCase):
             self.assertTrue(any(f"cites unknown requirement {unknown_req}" in e for e in errors))
 
 
+class CommittedSpecsTest(unittest.TestCase):
+    def test_specs_match_fresh_render(self):
+        root = Path(spec.__file__).resolve().parent.parent
+        records = spec.load(root)
+        stack = (root / "TECH_STACK.md").read_text(encoding="utf-8").strip()
+        ordered = spec.topo([r for r in records.values() if r.prefix == "SPC"], records)
+        self.assertTrue(ordered)
+        for s in ordered:
+            committed = (root / "specs" / f"{s.id}.md").read_text(encoding="utf-8")
+            self.assertEqual(committed, spec.render_markdown(s, records, stack), f"{s.id} is stale; run render --stack TECH_STACK.md")
+        committed = (root / "specs" / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(committed, spec.render_specs_readme(ordered, records, "records"))
+
+
 if __name__ == "__main__":
     unittest.main()

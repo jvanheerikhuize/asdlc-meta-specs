@@ -20,7 +20,7 @@ asdlc-meta-specs/
 `python3 tools/spec.py check --strict && uv run -q --with-requirements requirements.txt --with pytest pytest -q`
 
 ## Do not edit
-1. `specs/`: rendered with `python3 tools/spec.py render`.
+1. `specs/`: rendered with `python3 tools/spec.py render --stack TECH_STACK.md`.
 
 ## Rules
 1. Every REQ cites its grounds in `because`; never mark one `active` while an open ASM or QST holds it.
