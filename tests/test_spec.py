@@ -418,6 +418,64 @@ class TraceabilityTest(unittest.TestCase):
             self.assertTrue(any(f"cites unknown requirement {unknown_req}" in e for e in errors))
 
 
+class KnowledgeFolderTest(unittest.TestCase):  # REQ-0014
+    PAGE = {"id": "page-a", "title": "A", "type": "concept", "status": "draft", "confidence": 0.5, "sources": ["page-b"],
+            "evidence_grade": "opinion", "created": "2026-01-01", "updated": "2026-01-01"}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.put("knowledge/FCT-0001-a.md", FACT.replace("Measured.", "'wiki:page-a: text'"))
+        self.page(body="[[page-b]]")
+        self.page("page-b", type="source", sources=["page-b"], origin="https://example.org", media_type="html", body="[[page-a]]")
+
+    def put(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def page(self, name="page-a", body="", **change):
+        meta = {**self.PAGE, "id": name, **change}
+        self.put(f"knowledge/sources/{name}.md", "---\n" + spec.yaml.safe_dump({k: v for k, v in meta.items() if v is not None}) + f"---\n{body}\n")
+
+    def errors(self):
+        return spec.check_sources(spec.load(self.root), self.root / "knowledge/sources", spec.date(2026, 6, 1))
+
+    def test_records_are_found_in_the_knowledge_folder(self):  # REQ-0014#1
+        self.assertEqual(list(spec.load(self.root)), ["FCT-0001"])
+        self.assertEqual(self.errors(), [])
+
+    def test_a_knowledge_folder_without_records_is_left_alone(self):  # REQ-0014#2
+        self.put("other/knowledge/index.md", "no record")
+        self.put("other/.specs/records/FCT-0001-a.md", FACT)
+        self.assertEqual(spec.resolve_records_dir(self.root / "other"), self.root / "other/.specs/records")
+
+    def test_a_cited_page_must_exist_and_be_sound(self):  # REQ-0014#3
+        for status in ("disputed", "stale"):
+            self.page(status=status, body="[[page-b]]")
+            self.assertEqual(self.errors(), [f"FCT-0001-a.md: cites wiki:page-a, which is {status}"])
+        self.put("knowledge/FCT-0001-a.md", FACT.replace("Measured.", "'wiki:page-c: text'"))
+        self.page(body="[[page-b]]")
+        self.assertEqual(self.errors(), ["FCT-0001-a.md: cites wiki:page-c, which does not exist"])
+
+    def test_each_fault_of_a_page_is_named(self):  # REQ-0014#4
+        for change, said in (({"title": None}, "missing title"), ({"type": "note"}, "type 'note'"), ({"evidence_grade": "sure"}, "evidence_grade"),
+                             ({"sources": []}, "names no source"), ({"sources": ["gone"]}, "unknown page gone"), ({"confidence": 2}, "confidence 2"),
+                             ({"status": "verified"}, "not in the last"), ({"updated": "2024-01-01"}, "untouched"), ({"updated": "soon"}, "not a date"),
+                             ({"type": "experiment"}, "missing verdict"), ({"body": "[[page-b]] [[gone]]"}, "links to unknown page gone")):
+            with self.subTest(change):
+                self.page(**{"body": "[[page-b]]", **change})
+                self.assertIn(said, "\n".join(self.errors()))
+        self.page(body="alone")
+        self.assertEqual(self.errors(), ["page-b.md: no other page links to it"])
+
+    def test_the_command_fails_on_a_bad_page(self):  # REQ-0014#3
+        self.assertEqual(spec.main(["--root", str(self.root), "check", "--strict"]), 1 if self.errors() else 0)
+        self.page(status="disputed", body="[[page-b]]")
+        self.assertEqual(spec.main(["--root", str(self.root), "check", "--strict"]), 1)
+
+
 class CommittedSpecsTest(unittest.TestCase):
     def test_specs_match_fresh_render(self):
         root = Path(spec.__file__).resolve().parent.parent

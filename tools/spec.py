@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One tool for the whole record graph.
 
-    python tools/spec.py check [--strict] [--verify DIR]  validate links, epistemic gates, open questions, spec DAG, traceability
+    python tools/spec.py check [--strict] [--verify DIR]  validate links, epistemic gates, open questions, spec DAG, sources, traceability
     python tools/spec.py impact <ID>               what must be revisited when <ID> changes
     python tools/spec.py render [--tier T] [--format markdown|gherkin|openspec|speckit] [--stack FILE] [--out DIR]
     python tools/spec.py index [--out FILE]        write the JSON the Pages site reads
@@ -23,8 +23,14 @@ ROOT = Path(__file__).resolve().parent.parent
 RECORDS = ROOT / "records"
 
 
+RECORD_FILE_RE = re.compile(r"(ASM|FCT|QST|REQ|SPC)-\d{4}-.*\.md$")
+
+
 def resolve_records_dir(base: Path = ROOT) -> Path:
-    """Prefer hidden .specs/records/ in consumer repos; fall back to records/ in the upstream blueprint repo."""
+    """knowledge/ when it holds records, else the older .specs/records/, else records/ as in this repository."""
+    knowledge = base / "knowledge"
+    if any(RECORD_FILE_RE.match(p.name) for p in knowledge.glob("*.md")):
+        return knowledge
     hidden = base / ".specs" / "records"
     if hidden.is_dir():
         return hidden
@@ -87,7 +93,9 @@ class Record:
 
 
 def load(root: Path | None = None) -> dict[str, Record]:
-    target = resolve_records_dir(ROOT) if root is None else (resolve_records_dir(root) if (root / ".specs" / "records").is_dir() or (root / "records").is_dir() else root)
+    target = resolve_records_dir(root or ROOT)
+    if root is not None and not target.is_dir():
+        target = root
     records: dict[str, Record] = {}
     for path in sorted(target.glob("*.md")):
         text = path.read_text(encoding="utf-8")
@@ -249,6 +257,80 @@ def check(records: dict[str, Record]) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+# Pages about what others claim, next to the records in sources/. A record cites one as `wiki:<page-id>`.
+PAGE_TYPES = {"source": ("origin", "media_type"), "concept": (), "entity": ("entity_type",), "experiment": ("repo", "verdict")}
+PAGE_FIELDS = ("id", "title", "type", "status", "confidence", "sources", "evidence_grade", "created", "updated")
+PAGE_VALUES = {
+    "status": {"draft", "verified", "stale", "disputed"},
+    "evidence_grade": {"measured", "observed", "opinion"},
+    "verdict": {"keep", "adapt", "drop", "open"},
+    "entity_type": {"person", "org", "system", "product", "dataset"},
+}
+UNSOURCED_CAP, VERIFIED_DAYS, STALE_DAYS = 0.3, 180, 365
+PAGE_LINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]*)?\]\]")
+CITE_RE = re.compile(r"\bwiki:([a-z0-9][a-z0-9-]*)")
+
+
+def check_sources(records: dict[str, Record], folder: Path, today: date | None = None) -> list[str]:
+    """Errors in the pages of sources/ and in the records that cite them. Without that folder nothing is asked."""
+    if not folder.is_dir():
+        return []
+    today = today or date.today()
+    errors, pages, linked = [], {}, set()
+    for path in sorted(folder.rglob("*.md")):
+        m = re.match(r"^---\n(.*?)\n---\n(.*)$", path.read_text(encoding="utf-8"), re.S)
+        meta = (yaml.safe_load(m.group(1)) if m else None) or {}
+        if path.stem in pages:
+            errors.append(f"{path.name}: duplicate page")
+        pages[path.stem] = meta
+        linked |= {(path.stem, target) for target in PAGE_LINK_RE.findall(m.group(2) if m else "")}
+
+    for name, meta in pages.items():
+        err = lambda msg: errors.append(f"{name}.md: {msg}")
+        kind = meta.get("type")
+        if kind not in PAGE_TYPES:
+            err(f"type {kind!r} not in {sorted(PAGE_TYPES)}")
+        for key in PAGE_FIELDS + PAGE_TYPES.get(kind, ()):
+            if meta.get(key) is None:
+                err(f"missing {key}")
+            elif key in PAGE_VALUES and meta[key] not in PAGE_VALUES[key]:
+                err(f"{key} {meta[key]!r} not in {sorted(PAGE_VALUES[key])}")
+        if meta.get("id") != name:
+            err(f"id {meta.get('id')!r} is not the file name")
+        sources, confidence = meta.get("sources") or [], meta.get("confidence")
+        for source in sources if isinstance(sources, list) else [sources]:
+            if source not in pages:
+                err(f"rests on unknown page {source}")
+        if kind != "source" and not sources:
+            err("names no source")
+        if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
+            err(f"confidence {confidence!r} is not a number from 0 to 1")
+        elif not sources and confidence > UNSOURCED_CAP:
+            err(f"confidence {confidence} without a source is over {UNSOURCED_CAP}")
+        dates = {}
+        for key in ("created", "updated", "last_verified"):
+            try:
+                dates[key] = date.fromisoformat(str(meta[key])) if meta.get(key) else None
+            except ValueError:
+                err(f"{key} {meta[key]!r} is not a date")
+        checked, updated = dates.get("last_verified"), dates.get("updated")
+        if meta.get("status") == "verified" and (not checked or (today - checked).days > VERIFIED_DAYS):
+            err(f"verified, but not in the last {VERIFIED_DAYS} days")
+        if updated and not checked and (today - updated).days > STALE_DAYS:
+            err(f"unverified and untouched for more than {STALE_DAYS} days")
+        if not any(target == name for _, target in linked):
+            err("no other page links to it")
+    errors += [f"{name}.md: links to unknown page {target}" for name, target in sorted(linked) if target not in pages]
+
+    for r in records.values():
+        for cited in sorted(set(CITE_RE.findall(r.path.read_text(encoding="utf-8")))):
+            if cited not in pages:
+                errors.append(f"{r.path.name}: cites wiki:{cited}, which does not exist")
+            elif pages[cited].get("status") in ("disputed", "stale"):
+                errors.append(f"{r.path.name}: cites wiki:{cited}, which is {pages[cited]['status']}")
+    return errors
+
+
 def open_questions(r: Record, records: dict[str, Record]) -> list[str]:
     """Open questions that block this requirement or spec."""
     return sorted(q.id for q in records.values()
@@ -308,7 +390,7 @@ def verify_traceability(records: dict[str, Record], code_root: Path) -> tuple[li
     errors, warnings = [], []
     if not code_root.exists():
         return [f"verify path not found: {code_root}"], warnings
-    skip = {".git", "node_modules", "__pycache__", ".venv", "dist", "specs", ".specs", "records", "site"}
+    skip = {".git", "node_modules", "__pycache__", ".venv", "dist", "specs", ".specs", "records", "knowledge", "site"}
     files = [code_root] if code_root.is_file() else [
         p for p in sorted(code_root.rglob("*"))
         if p.is_file() and not any(part in skip for part in p.parts)
@@ -582,6 +664,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "check":
         errors, warnings = check(records)
+        errors.extend(check_sources(records, resolve_records_dir(base) / "sources"))
         if args.verify:
             vp = Path(args.verify)
             ve, vw = verify_traceability(records, vp if vp.is_absolute() else base / vp)

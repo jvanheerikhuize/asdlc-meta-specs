@@ -77,8 +77,9 @@ python tools/spec.py render --stack TECH_STACK.md                  # regenerate 
 
 Use this workflow to reverse-engineer an existing application into an honest record graph without polluting specs with implementation details.
 
-1. Copy `tools/spec.py` and create an empty `records/` directory in the target repo.
-2. Put all language, framework, database, and vendor details in `TECH_STACK.md` outside `records/`.
+1. Put the records in `knowledge/` of the target repo, and pages about outside sources, if any, in `knowledge/sources/`. Do not copy the tool:
+   fetch `latest/tools/spec.py` from the Pages site and run it with `--root .`. Existing `.specs/records/` folders keep working.
+2. Put all language, framework, database, and vendor details in `TECH_STACK.md` outside that folder.
 3. Have an agent scan the codebase, tests, and docs to extract records in bottom-up order (`FCT` / `ASM` / `QST` → `REQ` → `SPC`).
 4. Run `python tools/spec.py check --strict` and fix any stack-term leaks or broken links until it passes with `0 errors · 0 warnings`.
 
@@ -257,4 +258,4 @@ asdlc-meta-specs/
 
 ## Self-specification & Roadmap
 
-The 31 records in [`records/`](records/) together with [`TECH_STACK.md`](TECH_STACK.md) specify this repository's core behaviour (`SPC-0001` for the record graph and checker, `SPC-0002` for rendering, index export, and guardrails, and `SPC-0003` for the interactive web workspace) and have been exercised through clean-room reconstruction and independent audit ([`docs/audits/`](docs/audits/)). See [ROADMAP.md](ROADMAP.md) for the next evolution steps.
+The records in [`records/`](records/) together with [`TECH_STACK.md`](TECH_STACK.md) specify this repository's core behaviour (`SPC-0001` for the record graph and checker, `SPC-0002` for rendering, index export, and guardrails, and `SPC-0003` for the interactive web workspace) and have been exercised through clean-room reconstruction and independent audit ([`docs/audits/`](docs/audits/)). See [ROADMAP.md](ROADMAP.md) for the next evolution steps.
